@@ -177,18 +177,37 @@
     const CF_CHALLENGE_SEL = 'script[src*="/cdn-cgi/challenge-platform"][src*="/orchestrate/"]';
     const CF_WIDGET_SEL = '.cf-turnstile, iframe[src*="challenges.cloudflare.com"]';
     function isChallengeWidgetVisible(node) {
-        if (!node) return false;
+        if (!node || node.isConnected === false) return false;
         try {
             if (node.closest && node.closest('[hidden], .hidden, [aria-hidden="true"]')) return false;
+            const layoutReady = document.readyState !== 'loading';
             let cur = node;
             while (cur && cur !== document.documentElement) {
                 if (cur.hidden) return false;
-                if (cur.style && (cur.style.display === 'none' || cur.style.visibility === 'hidden')) return false;
+                if (cur.style) {
+                    if (cur.style.display === 'none' || cur.style.visibility === 'hidden' || cur.style.visibility === 'collapse') return false;
+                    if (cur.style.opacity !== '' && parseFloat(cur.style.opacity) <= 0) return false;
+                }
                 if (typeof getComputedStyle === 'function') {
                     const cs = getComputedStyle(cur);
-                    if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+                    if (cs) {
+                        if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return false;
+                        const op = parseFloat(cs.opacity);
+                        if (!Number.isNaN(op) && op <= 0) return false;
+                        if (layoutReady && typeof cur.getBoundingClientRect === 'function'
+                            && (cs.overflow === 'hidden' || cs.overflow === 'clip'
+                                || cs.overflowX === 'hidden' || cs.overflowX === 'clip'
+                                || cs.overflowY === 'hidden' || cs.overflowY === 'clip')) {
+                            const cr = cur.getBoundingClientRect();
+                            if (cr.width <= 0 || cr.height <= 0) return false;
+                        }
+                    }
                 }
                 cur = cur.parentElement;
+            }
+            if (layoutReady && typeof node.getBoundingClientRect === 'function') {
+                const rect = node.getBoundingClientRect();
+                if (rect.width <= 0 || rect.height <= 0) return false;
             }
             return true;
         } catch (_) {
@@ -241,6 +260,15 @@
             return false;
         }
     })();
+    function setCfNoPagePatch(enabled) {
+        try {
+            if (enabled) localStorage.setItem(`${STORAGE_PREFIX}noPagePatch`, '1');
+            else localStorage.removeItem(`${STORAGE_PREFIX}noPagePatch`);
+        } catch (error) {
+            debugLog(error, enabled ? 'cf-safe-on' : 'cf-safe-off');
+        }
+        location.reload();
+    }
 
     const DEBUG_KEY = `${STORAGE_PREFIX}debugLog`;
     const DEBUG_ENABLED = (() => {
@@ -3442,7 +3470,12 @@
         "⚠️ {0} 失败：{1}": "⚠️ {0} failed: {1}",
         "遇到站点验证，已暂停": "Site challenge encountered — paused",
         "收藏数据只保存在本机（GM 存储），不会上传": "Favorite data is stored only on this device (GM storage) and never uploaded",
-        "可在「跨站同步」里把其他站点收藏合并显示或同步到本站": "Use Cross-site sync to merge or sync favorites from other sites"
+        "可在「跨站同步」里把其他站点收藏合并显示或同步到本站": "Use Cross-site sync to merge or sync favorites from other sites",
+        "CF 排障：恢复页面级改写（当前已关闭）": "CF workaround: restore page-level rewriting (currently off)",
+        "⚠️ 当前已开启「CF 排障：关闭页面级改写」，切屏不暂停已停用；可在油猴菜单或「播放行为」恢复": "⚠️ “CF workaround: disable page-level rewriting” is active; background playback is disabled. Restore it from the userscript menu or Playback behaviour.",
+        "切屏不暂停已停用": "Background playback disabled",
+        "当前处于「CF 排障：关闭页面级改写」模式": "Currently in “CF workaround: disable page-level rewriting” mode",
+        "恢复": "Restore"
         },
         ja: {
         "播放": "再生",
@@ -4844,7 +4877,12 @@
         "⚠️ {0} 失败：{1}": "⚠️ {0} 失敗：{1}",
         "遇到站点验证，已暂停": "サイト検証を検知したため一時停止しました",
         "收藏数据只保存在本机（GM 存储），不会上传": "お気に入りデータはこの端末（GM ストレージ）にのみ保存され、アップロードされません",
-        "可在「跨站同步」里把其他站点收藏合并显示或同步到本站": "「クロスサイト同期」から他サイトのお気に入りを統合表示・同期できます"
+        "可在「跨站同步」里把其他站点收藏合并显示或同步到本站": "「クロスサイト同期」から他サイトのお気に入りを統合表示・同期できます",
+        "CF 排障：恢复页面级改写（当前已关闭）": "CF 回避：ページレベルの書き換えを復元（現在無効）",
+        "⚠️ 当前已开启「CF 排障：关闭页面级改写」，切屏不暂停已停用；可在油猴菜单或「播放行为」恢复": "⚠️「CF 回避：ページレベルの書き換えを無効化」が有効なため、タブ切替時の再生継続が停止しています。ユーザースクリプトメニューまたは「再生の傾向」から復元できます",
+        "切屏不暂停已停用": "タブ切替時の再生継続が停止中",
+        "当前处于「CF 排障：关闭页面级改写」模式": "現在「CF 回避：ページレベルの書き換えを無効化」モードです",
+        "恢复": "復元"
         }
     };
     let currentLang = (() => {
@@ -6096,6 +6134,7 @@
     };
     const visibilityState = () => (originalHidden() ? 'hidden' : 'visible');
     const isPageHidden = () => originalHidden();
+    const visibilityHostWindow = () => (typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow : window);
     const applyVisibilitySpoof = (win, on) => {
         const target = win?.document;
         if (!target) return false;
@@ -6122,6 +6161,22 @@
                         return 'visible';
                     }
                 });
+                for (const [key, val] of [['webkitHidden', false], ['webkitVisibilityState', 'visible']]) {
+                    if (!(key in target)) continue;
+                    try {
+                        protectInstance[key] = Object.getOwnPropertyDescriptor(target, key) || null;
+                        Object.defineProperty(target, key, {
+                            configurable: true,
+                            enumerable: true,
+                            get() {
+                                return val;
+                            }
+                        });
+                        protectInstance[`${key}Patched`] = true;
+                    } catch (error) {
+                        debugLog(error, `visibility-spoof-${key}`);
+                    }
+                }
                 Object.defineProperty(target, VISIBILITY_PATCHED, { value: true, configurable: true });
                 visibilitySpoofError = null;
                 visibilitySpoofStage = '';
@@ -6131,6 +6186,17 @@
             else delete target.hidden;
             if (protectInstance.visibilityState) Object.defineProperty(target, 'visibilityState', protectInstance.visibilityState);
             else delete target.visibilityState;
+            for (const key of ['webkitHidden', 'webkitVisibilityState']) {
+                if (!protectInstance[`${key}Patched`]) continue;
+                try {
+                    if (protectInstance[key]) Object.defineProperty(target, key, protectInstance[key]);
+                    else delete target[key];
+                } catch (error) {
+                    debugLog(error, `visibility-restore-${key}`);
+                }
+                protectInstance[key] = null;
+                protectInstance[`${key}Patched`] = false;
+            }
             delete target[VISIBILITY_PATCHED];
             protectInstance.hidden = null;
             protectInstance.visibilityState = null;
@@ -6181,14 +6247,23 @@
         return false;
     };
     const patchEventHandlers = (win, on) => {
-        const target = win?.document;
-        if (!target) return false;
+        const entries = [
+            [win?.document, 'onvisibilitychange', 'doc:onvisibilitychange'],
+            [win?.document, 'onwebkitvisibilitychange', 'doc:onwebkitvisibilitychange'],
+            [win, 'onblur', 'win:onblur']
+        ];
         let changed = false;
-        for (const key of ['onvisibilitychange']) {
-            const current = target[key];
+        for (const [target, key, slot] of entries) {
+            if (!target) continue;
+            let current = null;
+            try {
+                current = target[key];
+            } catch (_) {
+                continue;
+            }
             if (on) {
-                if (current && current[VISIBILITY_PATCHED] !== true) {
-                    protectInstance[key] = current;
+                if (typeof current === 'function' && current[VISIBILITY_PATCHED] !== true) {
+                    protectInstance[slot] = current;
                     const stub = function visibilityHandler() {
                         return undefined;
                     };
@@ -6202,7 +6277,7 @@
                 }
             } else if (current && current[VISIBILITY_PATCHED] === true) {
                 try {
-                    target[key] = protectInstance[key] || null;
+                    target[key] = protectInstance[slot] || null;
                     changed = true;
                 } catch (_) {
                     try {
@@ -6212,7 +6287,7 @@
                         debugLog(error);
                     }
                 }
-                protectInstance[key] = null;
+                protectInstance[slot] = null;
             }
         }
         return changed;
@@ -6222,7 +6297,8 @@
         if (!event.isTrusted) return;
         if (type === 'blur' || type === 'focusout') {
             const target = event.target;
-            const tag = target === document ? '' : String(target?.tagName || '');
+            const hostDoc = visibilityHostWindow()?.document;
+            const tag = (target === document || target === hostDoc) ? '' : String(target?.tagName || '');
             if (tag && tag !== 'BODY' && tag !== 'HTML') return;
         }
         if (event.cancelable) event.preventDefault();
@@ -6288,7 +6364,7 @@
         const now = Date.now();
         if (!force && now - guardSweepAt < 1500) return false;
         guardSweepAt = now;
-        const win = typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow : window;
+        const win = visibilityHostWindow();
         applyVisibilitySpoof(win, true);
         patchFocusApi(win, true);
         patchEventHandlers(win, true);
@@ -6298,20 +6374,98 @@
 
     const VISIBILITY_BLOCK_TYPES = ['visibilitychange', 'webkitvisibilitychange', 'blur', 'focusout'];
     let visibilityGuardArmed = false;
+    let visibilityGuardWanted = false;
     let visibilityGuardTimer = 0;
-    function armVisibilityGuard() {
-        if (visibilityGuardArmed) return false;
-        if (CF_SAFE || avHasChallengeWidget(true)) return false;
-        visibilityGuardArmed = true;
-        for (const type of VISIBILITY_BLOCK_TYPES) {
-            window.addEventListener(type, blockVisibilityEvents, { capture: true, passive: false });
-            document.addEventListener(type, blockVisibilityEvents, { capture: true, passive: false });
+    let visibilityGuardRetryTimer = 0;
+    let visibilityBoundTargets = [];
+    let cfSafeWarned = false;
+    function stopVisibilityGuardRetry() {
+        if (!visibilityGuardRetryTimer) return;
+        runtime.cancel(visibilityGuardRetryTimer);
+        visibilityGuardRetryTimer = 0;
+    }
+    function scheduleVisibilityGuardRetry() {
+        if (CF_SAFE || !visibilityGuardWanted || visibilityGuardArmed || visibilityGuardRetryTimer) return;
+        visibilityGuardRetryTimer = runtime.every(2000, () => {
+            if (CF_SAFE || !visibilityGuardWanted || visibilityGuardArmed) {
+                stopVisibilityGuardRetry();
+                return;
+            }
+            if (!state.bound || !state.video || !state.video.isConnected) {
+                visibilityGuardWanted = false;
+                stopVisibilityGuardRetry();
+                return;
+            }
+            if (isPageHidden()) return;
+            if (avHasChallengeWidget(true)) return;
+            stopVisibilityGuardRetry();
+            armVisibilityGuard();
+            patchWindowOpen(visibilityHostWindow());
+        }, 'visibility-guard-retry');
+    }
+    function attachVisibilityListeners() {
+        const win = visibilityHostWindow();
+        const doc = win && win.document ? win.document : document;
+        const bindOne = target => {
+            if (!target || typeof target.addEventListener !== 'function') return false;
+            let ok = false;
+            for (const type of VISIBILITY_BLOCK_TYPES) {
+                try {
+                    target.addEventListener(type, blockVisibilityEvents, { capture: true, passive: false });
+                    ok = true;
+                } catch (error) {
+                    debugLog(error, 'visibility-listen');
+                }
+            }
+            return ok;
+        };
+        const bound = [];
+        if (bindOne(win)) bound.push(win);
+        else if (win !== window && bindOne(window)) bound.push(window);
+        if (doc !== win) {
+            if (bindOne(doc)) bound.push(doc);
+            else if (doc !== document && bindOne(document)) bound.push(document);
         }
+        visibilityBoundTargets = bound;
+    }
+    function detachVisibilityListeners() {
+        const win = visibilityHostWindow();
+        const targets = visibilityBoundTargets.length ? visibilityBoundTargets : [win, win?.document, window, document];
+        const seen = new Set();
+        for (const target of targets) {
+            if (!target || seen.has(target) || typeof target.removeEventListener !== 'function') continue;
+            seen.add(target);
+            for (const type of VISIBILITY_BLOCK_TYPES) {
+                try { target.removeEventListener(type, blockVisibilityEvents, true); } catch (error) { debugLog(error); }
+            }
+        }
+        visibilityBoundTargets = [];
+    }
+    function armVisibilityGuard() {
+        if (CF_SAFE) {
+            if (!cfSafeWarned) {
+                cfSafeWarned = true;
+                log(t('⚠️ 当前已开启「CF 排障：关闭页面级改写」，切屏不暂停已停用；可在油猴菜单或「播放行为」恢复'));
+            }
+            return false;
+        }
+        visibilityGuardWanted = true;
+        if (visibilityGuardArmed) {
+            stopVisibilityGuardRetry();
+            return false;
+        }
+        if (avHasChallengeWidget(true)) {
+            scheduleVisibilityGuardRetry();
+            return false;
+        }
+        stopVisibilityGuardRetry();
+        visibilityGuardArmed = true;
+        attachVisibilityListeners();
         ensureVisibilityGuard(true);
         if (!visibilityGuardTimer) {
             visibilityGuardTimer = runtime.every(6000, () => {
                 if (avHasChallengeWidget(false)) {
-                    disarmVisibilityGuard();
+                    disarmVisibilityGuard(true);
                     return;
                 }
                 ensureVisibilityGuard(false);
@@ -6320,23 +6474,29 @@
         ensureCfWatchdog();
         return true;
     }
-    function disarmVisibilityGuard() {
-        if (!visibilityGuardArmed) return false;
-        visibilityGuardArmed = false;
-        for (const type of VISIBILITY_BLOCK_TYPES) {
-            try { window.removeEventListener(type, blockVisibilityEvents, true); } catch (error) { debugLog(error); }
-            try { document.removeEventListener(type, blockVisibilityEvents, true); } catch (error) { debugLog(error); }
+    function disarmVisibilityGuard(preserveWant = false) {
+        if (!preserveWant) {
+            visibilityGuardWanted = false;
+            stopVisibilityGuardRetry();
         }
-        const win = typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow : window;
-        try { applyVisibilitySpoof(win, false); } catch (error) { debugLog(error); }
-        try { patchFocusApi(win, false); } catch (error) { debugLog(error); }
-        try { patchEventHandlers(win, false); } catch (error) { debugLog(error); }
-        if (visibilityGuardTimer) {
-            runtime.cancel(visibilityGuardTimer);
-            visibilityGuardTimer = 0;
+        const wasArmed = visibilityGuardArmed;
+        if (visibilityGuardArmed) {
+            visibilityGuardArmed = false;
+            detachVisibilityListeners();
+            const win = visibilityHostWindow();
+            try { applyVisibilitySpoof(win, false); } catch (error) { debugLog(error); }
+            try { patchFocusApi(win, false); } catch (error) { debugLog(error); }
+            try { patchEventHandlers(win, false); } catch (error) { debugLog(error); }
+            if (visibilityGuardTimer) {
+                runtime.cancel(visibilityGuardTimer);
+                visibilityGuardTimer = 0;
+            }
+            stopCfWatchdogIfIdle();
         }
-        stopCfWatchdogIfIdle();
-        return true;
+        if (preserveWant && visibilityGuardWanted && !CF_SAFE) {
+            scheduleVisibilityGuardRetry();
+        }
+        return wasArmed;
     }
 
     const WINDOW_OPEN_PATCHED = Symbol.for('av-helper.windowOpenPatched');
@@ -6410,7 +6570,7 @@
     let cfWatchdogTimer = 0;
     function stopCfWatchdogIfIdle() {
         if (!cfWatchdogTimer) return;
-        const win = typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow : window;
+        const win = visibilityHostWindow();
         if (visibilityGuardArmed || win[WINDOW_OPEN_PATCHED]) return;
         runtime.cancel(cfWatchdogTimer);
         cfWatchdogTimer = 0;
@@ -6418,7 +6578,7 @@
     function ensureCfWatchdog() {
         if (cfWatchdogTimer || CF_SAFE) return;
         cfWatchdogTimer = runtime.every(1500, () => {
-            const win = typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow : window;
+            const win = visibilityHostWindow();
             if (!visibilityGuardArmed && !win[WINDOW_OPEN_PATCHED]) {
                 runtime.cancel(cfWatchdogTimer);
                 cfWatchdogTimer = 0;
@@ -6426,7 +6586,7 @@
             }
             if (isPageHidden()) return;
             if (!avHasChallengeWidget(true)) return;
-            disarmVisibilityGuard();
+            disarmVisibilityGuard(true);
             unpatchWindowOpen(win);
             stopCfWatchdogIfIdle();
         }, 'cf-watchdog');
@@ -9932,22 +10092,11 @@ html[lang="ja"] .avx2 .avx-chips--lang .avx-chip {
             GM_registerMenuCommand(t('完全隐藏菜单'), () => setMenuHidden(true));
             GM_registerMenuCommand(t('显示菜单'), () => setMenuHidden(false));
             GM_registerMenuCommand(t('重置面板'), () => resetPanelLayout());
-            GM_registerMenuCommand(t('CF 排障：关闭页面级改写'), () => {
-                try {
-                    localStorage.setItem(`${STORAGE_PREFIX}noPagePatch`, '1');
-                } catch (error) {
-                    debugLog(error, 'cf-safe-on');
-                }
-                location.reload();
-            });
-            GM_registerMenuCommand(t('CF 排障：恢复页面级改写'), () => {
-                try {
-                    localStorage.removeItem(`${STORAGE_PREFIX}noPagePatch`);
-                } catch (error) {
-                    debugLog(error, 'cf-safe-off');
-                }
-                location.reload();
-            });
+            if (CF_SAFE) {
+                GM_registerMenuCommand(t('CF 排障：恢复页面级改写（当前已关闭）'), () => setCfNoPagePatch(false));
+            } else {
+                GM_registerMenuCommand(t('CF 排障：关闭页面级改写'), () => setCfNoPagePatch(true));
+            }
             panelMenusRegistered = true;
         } catch (error) {
             debugLog(error, 'panel-menu');
@@ -11619,6 +11768,21 @@ html[lang="ja"] .avx2 .avx-chips--lang .avx-chip {
     playPane.appendChild(speedCard);
 
     const behaveCard = avxCard(t('播放行为'), '');
+    if (CF_SAFE) {
+        const cfSafeRow = avxEl('div', 'avx-row avx-row--tight');
+        const cfSafeLbl = avxEl('div', 'avx-lbl');
+        cfSafeLbl.append(
+            avxEl('b', '', t('切屏不暂停已停用')),
+            avxEl('small', '', t('当前处于「CF 排障：关闭页面级改写」模式'))
+        );
+        const cfRestoreBtn = avxBtn(t('恢复'), {
+            variant: 'primary',
+            small: true,
+            onClick: () => setCfNoPagePatch(false)
+        });
+        cfSafeRow.append(cfSafeLbl, cfRestoreBtn);
+        behaveCard.appendChild(cfSafeRow);
+    }
     const skipBox = avxSlider(t('快进步长'), 's', settings.skipTime, SKIP_MIN, SKIP_MAX, 1,
         value => `${Math.round(Number(value))}s`,
         value => {
